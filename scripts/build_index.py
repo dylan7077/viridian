@@ -113,9 +113,11 @@ def download_and_hash(card: dict, image_base: str) -> dict | None:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--sets", help="comma-separated TCGdex set ids (e.g. base1,me04)")
-    ap.add_argument("--limit", type=int, default=0, help="max cards to index")
+    ap.add_argument("--limit", type=int, default=0, help="cap total indexed cards (0 = unlimited)")
     ap.add_argument("--workers", type=int, default=6, help="concurrent image downloads (default: 6)")
     args = ap.parse_args()
+    if args.limit < 0:
+        ap.error("--limit must be 0 or greater")
     if not 1 <= args.workers <= 24:
         ap.error("--workers must be between 1 and 24")
     config.IMAGE_CACHE.mkdir(parents=True, exist_ok=True)
@@ -124,6 +126,7 @@ def main():
     if config.INDEX_PATH.exists():
         for c in json.loads(config.INDEX_PATH.read_text()):
             existing[c["id"]] = c
+    missing_images = {cid for cid in existing if not (config.IMAGE_CACHE / f"{cid}.jpg").is_file()}
     print(f"Starting with {len(existing)} cards already indexed.", flush=True)
 
     sets = get_json(f"{API}/sets")
@@ -132,27 +135,39 @@ def main():
     print(f"Indexing {len(set_ids)} sets.", flush=True)
 
     added = 0
+    repaired = 0
     failed = False
     t0 = time.time()
     try:
         for sid in set_ids:
+            if args.limit and len(existing) >= args.limit:
+                if not missing_images:
+                    break
+                # TCGdex card IDs start with the set ID followed by a hyphen.
+                if not any(cid.startswith(f"{sid}-") for cid in missing_images):
+                    continue
             print(f"  [{len(existing)} cards] set: {sid}...", flush=True)
             detail = get_json(f"{API}/sets/{sid}")
             sname = detail.get("name") or name_by_id.get(sid)
             pending = []
+            new_pending = 0
             for card in detail.get("cards", []):
-                if args.limit and len(existing) + len(pending) >= args.limit:
-                    break
-                if card["id"] in existing and (config.IMAGE_CACHE / f"{card['id']}.jpg").is_file():
+                cid = card["id"]
+                if cid in existing and cid not in missing_images:
                     continue
                 base = card.get("image")
                 if not base:
                     continue
+                if cid not in existing:
+                    if args.limit and len(existing) + new_pending >= args.limit:
+                        continue
+                    new_pending += 1
                 pending.append((card, base))
 
             if not pending:
                 continue
 
+            added_before_set = added
             with ThreadPoolExecutor(max_workers=args.workers) as pool:
                 futures = {pool.submit(download_and_hash, c, b): c
                            for c, b in pending}
@@ -167,25 +182,28 @@ def main():
                         failed = True
                         continue
                     card = futures[fut]
-                    existing[card["id"]] = {
-                        "id": card["id"],
+                    cid = card["id"]
+                    if cid in existing:
+                        missing_images.discard(cid)
+                        repaired += 1
+                    else:
+                        added += 1
+                    existing[cid] = {
+                        "id": cid,
                         "name": card.get("name"),
                         "number": card.get("localId"),
                         "set": sname,
                         "image": (card["image"] or "") + "/high.png",
                         "phash": result["ph"],
                     }
-                    added += 1
                 # Persist after every set, independent of how many cards succeeded.
                 save_index(existing)
-                if added % 100 == 0:
+                if added > added_before_set and added % 100 == 0:
                     now = time.strftime("%H:%M")
                     print(f"  [{now}] {added} new (total {len(existing)})", flush=True)
-                if added % 500 == 0 and added > 0:
+                if added > added_before_set and added % 500 == 0:
                     webhook(f"**Indexing**: {len(existing)} cards")
             time.sleep(0.03)
-            if args.limit and len(existing) >= args.limit:
-                break
     except KeyboardInterrupt:
         print("Stopping early.")
     except Exception as e:
@@ -194,7 +212,7 @@ def main():
 
     elapsed = time.time() - t0
     save_index(existing)
-    print(f"[{time.strftime('%H:%M')}] Done. Added {added} in {elapsed/60:.0f}m. "
+    print(f"[{time.strftime('%H:%M')}] Done. Added {added}, repaired {repaired} in {elapsed/60:.0f}m. "
           f"Index now holds {len(existing)} cards at {config.INDEX_PATH}", flush=True)
     return 1 if failed else 0
 

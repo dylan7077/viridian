@@ -2,6 +2,11 @@
 import sys
 from pathlib import Path
 
+import pytest
+
+pytest.importorskip("torch")
+pytest.importorskip("torchvision")
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from scripts.train_grader import split_by_base
 

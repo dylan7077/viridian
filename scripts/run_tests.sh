@@ -3,12 +3,17 @@
 # pass/fail. Exit 0 only if all pass. Usage:  bash scripts/run_tests.sh
 set -uo pipefail
 cd "$(dirname "$0")/.."
-[ -d .venv ] && source .venv/bin/activate 2>/dev/null || true
+python_cmd=python3
+if [ -x .venv/bin/python ]; then
+  python_cmd=.venv/bin/python
+elif [ -f .venv/Scripts/python.exe ]; then
+  python_cmd=.venv/Scripts/python.exe
+fi
 
 tests=(test_centering test_defects test_quality test_robustness test_pricing)
 fail=0
 for t in "${tests[@]}"; do
-  if python3 "scripts/$t.py" >/tmp/vtest_$t.log 2>&1; then
+  if "$python_cmd" "scripts/$t.py" >/tmp/vtest_$t.log 2>&1; then
     echo "  PASS  $t"
   else
     echo "  FAIL  $t   (see /tmp/vtest_$t.log)"

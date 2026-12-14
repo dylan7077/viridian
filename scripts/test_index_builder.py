@@ -46,6 +46,37 @@ def test_file_error_keeps_previous_index(tmp_path, monkeypatch):
     assert json.loads(config.INDEX_PATH.read_text()) == [{"id": "old"}]
 
 
+def test_index_at_limit_repairs_images_in_multiple_sets(tmp_path, monkeypatch):
+    cache = tmp_path / "card_images"
+    index = tmp_path / "index.json"
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(config, "IMAGE_CACHE", cache)
+    monkeypatch.setattr(config, "INDEX_PATH", index)
+    monkeypatch.setattr(sys, "argv", ["build_index.py", "--sets", "alpha,beta", "--limit", "2"])
+    index.write_text(json.dumps([{"id": "alpha-2"}, {"id": "beta-2"}]))
+    sets = [{"id": sid, "name": sid} for sid in ("alpha", "beta")]
+
+    def get_json(url):
+        sid = url.rsplit("/", 1)[-1]
+        if sid == "sets":
+            return sets
+        return {"cards": [
+            {"id": f"{sid}-{number}", "image": f"https://example.test/{sid}/{number}"}
+            for number in (1, 2)
+        ]}
+
+    def download(card, image_base):
+        assert card["id"].endswith("-2")
+        (cache / f"{card['id']}.jpg").write_bytes(b"reference")
+        return {"id": card["id"], "ph": "hash"}
+
+    monkeypatch.setattr(build_index, "get_json", get_json)
+    monkeypatch.setattr(build_index, "download_and_hash", download)
+    assert build_index.main() == 0
+    assert sorted(img.name for img in cache.iterdir()) == ["alpha-2.jpg", "beta-2.jpg"]
+    assert [card["id"] for card in json.loads(index.read_text())] == ["alpha-2", "beta-2"]
+
+
 def test_bad_high_resolution_image_does_not_poison_cache(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "IMAGE_CACHE", tmp_path)
     img = io.BytesIO()

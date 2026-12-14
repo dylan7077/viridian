@@ -68,7 +68,7 @@ All three share one engine (`src/engine.py`), so they always agree.
 ## Setup
 
 ```bash
-cd pokemon-grader
+cd viridian
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
@@ -96,6 +96,8 @@ python scripts/build_index.py
 ```
 
 TCGdex does not require an API key. Set IDs follow TCGdex's catalog.
+Rerun the same command to recover missing reference images. The limit caps the
+total indexed cards and still allows repairs to existing entries in the selected sets.
 
 ---
 
@@ -145,8 +147,11 @@ on single photos they don't reliably separate clean from damaged (see `FINDINGS.
 
 Tune match strictness with `MATCH_MAX_DISTANCE` / ORB settings in `.env`.
 
-Run `python3 scripts/test_*.py` to verify the pipeline (centering, surface, capture gate,
-robustness) and `scripts/validate_labeled.py` to re-check accuracy against labeled cards.
+Run `bash scripts/run_tests.sh` after building a small card index to check centering,
+surface, capture quality, input handling, and pricing. For the Python regression
+suite, install pytest and run `python -m pytest -q` from the project directory.
+The training split tests require the optional PyTorch and torchvision packages.
+Use `scripts/validate_labeled.py` to re-check accuracy against labeled cards.
 
 ---
 
