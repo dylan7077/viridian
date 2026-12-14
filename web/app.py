@@ -11,6 +11,7 @@ import collections
 import html
 import json
 import logging
+import math
 import re
 import time
 import urllib.request
@@ -113,15 +114,18 @@ async def _rate_limit(request: Request, call_next):
     dq = _rl_hits[(_client_ip(request), bucket)]
     while dq and dq[0] < now - rules[-1][0]:      # prune past the widest window
         dq.popleft()
+    retry = 0
     for window, limit in rules:
         cutoff = now - window
-        if sum(1 for t in dq if t >= cutoff) >= limit:
-            retry = max(1, int(window - (now - dq[0]))) if dq else window
-            msg = ("You're grading a little fast — give it a moment and try again."
-                   if bucket == "grade" else "Too many requests — slow down for a moment.")
-            return JSONResponse(
-                {"ok": False, "rate_limited": True, "message": msg},
-                status_code=429, headers={"Retry-After": str(retry)})
+        recent = [t for t in dq if t > cutoff]
+        if len(recent) >= limit:
+            retry = max(retry, math.ceil(recent[-limit] - cutoff))
+    if retry:
+        msg = ("You're grading a little fast — give it a moment and try again."
+               if bucket == "grade" else "Too many requests — slow down for a moment.")
+        return JSONResponse(
+            {"ok": False, "rate_limited": True, "message": msg},
+            status_code=429, headers={"Retry-After": str(retry)})
     dq.append(now)
     return await call_next(request)
 

@@ -12,12 +12,10 @@
   const money = (sym, n) => sym + Number(n).toLocaleString(undefined,
     { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-  function gbpOf(v) {
-    if (!v || !v.ok || !v.values) return null;
-    const g = v.values.find((x) => x.currency === "GBP") || v.values[0];
-    if (!g) return null;
-    const val = g.graded != null ? g.graded : g.raw;
-    return val != null ? { sym: g.symbol || "£", val } : null;
+  function priceOf(value) {
+    if (!value?.ok || !Array.isArray(value.values)) return null;
+    const available = value.values.filter((row) => Number.isFinite(row.graded ?? row.raw));
+    return available.find((row) => row.currency === "GBP") || available[0] || null;
   }
 
   function updateTotals() {
@@ -27,7 +25,7 @@
     $("#btAvg").textContent = gradeN ? (gradeSum / gradeN).toFixed(1) : "—";
   }
 
-  async function gradeOne(file) {
+  async function gradeOne(file, status) {
     const url = URL.createObjectURL(file);
     const tr = document.createElement("tr");
     tr.innerHTML = `<td><img class="bt-thumb" src="${url}" alt="" /></td>
@@ -42,40 +40,61 @@
     fd.append("source", "batch");
     let res = null;
     for (let attempt = 0; attempt < 5; attempt++) {
+      progressText.textContent = status;
       // fetch() has no default timeout — bound each card so one stalled connection
       // can't hang the whole collection run.
       const ctrl = new AbortController();
       const bail = setTimeout(() => ctrl.abort(), 60000);
+      let delay = 0;
       try {
         const r = await fetch("/api/grade", { method: "POST", body: fd, signal: ctrl.signal });
         res = await r.json();
-        if (r.status === 503 && res && res.busy) { await new Promise((x) => setTimeout(x, 1500)); continue; }
+        if (r.status === 503 && res?.busy) delay = 1500;
+        if (r.status === 429 && res?.rate_limited) {
+          const seconds = Number(r.headers.get("Retry-After"));
+          if (seconds > 0 && seconds <= 60) delay = seconds * 1000;
+        }
       } catch (e) { res = null; }
       finally { clearTimeout(bail); }
-      break;
+      if (!delay || attempt === 4) break;
+      progressText.textContent = `${status} Retrying in ${Math.ceil(delay / 1000)}s.`;
+      await new Promise((resolve) => setTimeout(resolve, delay));
     }
 
     if (!res || !res.ok) {
-      tr.querySelector(".bt-name").innerHTML =
-        `<span class="bt-muted">${(res && res.message) || "Couldn't grade this photo"}</span>`;
+      tr.querySelector(".bt-name").textContent = res?.message || "Couldn't grade this photo";
       tr.querySelector(".bt-grade").innerHTML = "—";
       return;
     }
     const card = (res.match && res.match.card) || {};
     const grade = res.grade ? res.grade.overall : null;
-    const gbp = gbpOf(res.value);
-
-    tr.querySelector(".bt-name").innerHTML = card.name
-      ? `<b>${card.name}</b><span class="bt-set">${card.set || ""}${card.number ? " · #" + card.number : ""}</span>`
-      : `<span class="bt-muted">Unidentified card</span>`;
+    const price = priceOf(res.value);
+    const name = tr.querySelector(".bt-name");
+    if (card.name) {
+      const title = document.createElement("b");
+      title.textContent = card.name;
+      const set = document.createElement("span");
+      set.className = "bt-set";
+      set.textContent = [card.set, card.number ? `#${card.number}` : ""].filter(Boolean).join(" · ");
+      name.replaceChildren(title, set);
+    } else {
+      name.textContent = "Unidentified card";
+    }
     tr.querySelector(".bt-grade").innerHTML = grade != null
       ? `<span class="bt-chip ${gradeClass(grade)}">${grade}</span>` : "—";
-    tr.querySelector(".bt-val").innerHTML = gbp
-      ? `<b>${money(gbp.sym, gbp.val)}</b>` : `<span class="bt-muted">—</span>`;
-    tr.querySelector(".bt-val").classList.remove("bt-muted");
-
     count++;
-    if (gbp) { totalGbp += gbp.val; pricedN += 1; }
+    if (price) {
+      const value = price.graded ?? price.raw;
+      const cell = tr.querySelector(".bt-val");
+      const label = document.createElement("b");
+      label.textContent = money(price.symbol || `${price.currency} `, value);
+      cell.replaceChildren(label);
+      cell.classList.remove("bt-muted");
+      if (price.currency === "GBP") {
+        totalGbp += value;
+        pricedN++;
+      }
+    }
     if (grade != null) { gradeSum += grade; gradeN += 1; }
     updateTotals();
   }
@@ -87,16 +106,22 @@
     running = true;
     drop.classList.add("busy");
     progress.hidden = false;
-    for (let i = 0; i < list.length; i++) {
-      progressText.textContent = `Grading ${i + 1} of ${list.length}…`;
-      await gradeOne(list[i]);
+    try {
+      for (let i = 0; i < list.length; i++) {
+        await gradeOne(list[i], `Grading ${i + 1} of ${list.length}…`);
+      }
+    } finally {
+      progress.hidden = true;
+      drop.classList.remove("busy");
+      running = false;
     }
-    progress.hidden = true;
-    drop.classList.remove("busy");
-    running = false;
   }
 
-  input.addEventListener("change", (e) => handle(e.target.files));
+  input.addEventListener("change", (e) => {
+    const files = Array.from(e.target.files);
+    e.target.value = "";
+    return handle(files);
+  });
   ["dragenter", "dragover"].forEach((ev) =>
     drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add("drag"); }));
   ["dragleave", "drop"].forEach((ev) =>

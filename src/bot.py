@@ -35,7 +35,7 @@ async def _grade_via_api(data: bytes, back: bytes | None = None) -> dict:
     timeout = aiohttp.ClientTimeout(total=150)
     async with aiohttp.ClientSession(timeout=timeout) as s:
         async with s.post(f"{config.WEB_BASE_URL}/api/grade", data=form) as r:
-            if r.status == 503:           # grader busy with another card — not an error
+            if r.status in (413, 429, 503) and r.content_type == "application/json":
                 return await r.json()
             r.raise_for_status()
             return await r.json()
@@ -181,7 +181,7 @@ def build_embed(result: dict) -> discord.Embed:
     desc_lines = []
     if slab:
         cert_str = f" \u00b7 cert {slab['cert']}" if slab.get("cert") else ""
-        desc_lines.append(f"**Graded slab** \u2014 PSA {slab.get('grade', '?')} authenticated"
+        desc_lines.append(f"**Slab label reads** \u2014 PSA {slab.get('grade', '?')}"
                           f"{cert_str}")
     else:
         desc_lines.append(f"**Overall** \u2014 {_grade_label(overall)}")
@@ -333,6 +333,9 @@ async def on_message(message: discord.Message):
                     title="⏳ One moment",
                     description=result.get("message", "Grading another card — try again shortly."),
                     color=0xE6C97A), mention_author=False)
+                return
+            if not result.get("ok"):
+                await message.reply(embed=build_embed(result), mention_author=False)
                 return
             # Post the result to the dedicated results channel (keeps the submission
             # channel clean), leaving a short ack where it was requested.
